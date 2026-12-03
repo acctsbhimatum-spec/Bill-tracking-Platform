@@ -565,6 +565,33 @@ button.link{
 }
 .bill-detail.open{display:block;}
 
+/* bill tables (copy-paste friendly) */
+.table-tools{
+  display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;
+  padding:10px 16px; border-bottom:1px solid var(--rule);
+  font-size:12.5px; color:var(--ink-soft);
+}
+.table-wrap{overflow-x:auto;}
+.bill-table{width:100%; border-collapse:collapse; font-size:13px;}
+.bill-table th{
+  text-align:left; padding:10px 12px; font-size:11px; font-weight:700; letter-spacing:.6px;
+  text-transform:uppercase; color:var(--ink-soft); background:var(--paper-deep);
+  border-bottom:1px solid var(--rule-strong); white-space:nowrap;
+}
+.bill-table td{padding:10px 12px; border-bottom:1px solid var(--rule); vertical-align:middle;}
+.bill-table th.num, .bill-table td.num{text-align:right;}
+.bill-table td.mono{font-family:'IBM Plex Mono', monospace; font-size:12.5px; white-space:nowrap;}
+.bill-table td.nowrap{white-space:nowrap;}
+.bill-table td.cell-check, .bill-table th.cell-check{width:34px; padding-right:0;}
+.bill-table td.cell-check input, .bill-table th.cell-check input{width:16px; height:16px; cursor:pointer;}
+.bill-table tr.bill-row{cursor:pointer;}
+.bill-table tr.bill-row:hover td{background:var(--paper-deep);}
+.bill-table tr.bill-row.open td{background:var(--paper-deep); border-bottom-color:transparent;}
+.bill-table tr.detail-row > td{padding:0 16px 18px 16px; background:var(--paper-deep); border-bottom:1px solid var(--rule-strong);}
+.bill-table tr.detail-row .bill-detail{margin-top:0; padding-top:6px; border-top:none;}
+.bill-table .chev{color:var(--ink-soft); font-size:12px;}
+.bulk-bar .archive-row{display:flex; flex-wrap:wrap; align-items:center; gap:12px; width:100%; padding-top:12px; border-top:1px dashed var(--rule-strong);}
+
 /* workflow trail */
 .trail{
   display:flex;
@@ -706,8 +733,8 @@ footer{
 /* ---------------- Supabase ---------------- */
 // Replace these two values with your own project's URL and anon (public) key,
 // found in Supabase → Project Settings → API.
-const SUPABASE_URL = 'https://jucorkxvrynptcnenhdd.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp1Y29ya3h2cnlucHRjbmVuaGRkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM3NjQyNjIsImV4cCI6MjA5OTM0MDI2Mn0.1Kq9_ALAcjg7lUuUI-qHhIe5qz4xbN1569pjcB7wbCc';
+const SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
+const SUPABASE_ANON_KEY = 'YOUR-ANON-PUBLIC-KEY';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 /* ---------------- constants ---------------- */
@@ -745,7 +772,7 @@ let dataLoaded = false;
 let session = null; // {id, type:'branch'|'department'|'admin', name}
 let tab = 'dashboard';
 let expandedId = null;
-let trackFilters = {q:'', status:'all', dept:'all', branch:'all'};
+let trackFilters = {q:'', status:'all', dept:'all', branch:'all', before:''};
 let loginError = '';
 let loginType = '';
 let loginSpecific = '';
@@ -758,6 +785,10 @@ let deptTab = DEPARTMENTS[0].id;
 let editingBillId = null;
 let deletingBillId = null;
 let selectedBillIds = new Set();
+let bulkTarget = '';
+let bulkRemarkText = '';
+let bulkArchiveText = '';
+let tableCopyStore = {};
 let addBranchError = '';
 let addDeptError = '';
 let connectionWarning = '';
@@ -1197,6 +1228,25 @@ function editBill(billId, data){
 
   if(changes.length) addHistory(bill, 'edited', null, changes.join(' · '));
 }
+function archiveBills(ids, note){
+  ids.forEach(id=>{
+    const bill = bills.find(b=>b.id===id);
+    if(!bill || bill.archived) return;
+    bill.archived = true;
+    bill.archivedInfo = { by: session.name, at: new Date().toISOString(), note: note||'' };
+    addHistory(bill, 'archived', null, note||'');
+  });
+}
+function unarchiveBills(ids){
+  ids.forEach(id=>{
+    const bill = bills.find(b=>b.id===id);
+    if(!bill || !bill.archived) return;
+    bill.archived = false;
+    bill.archivedInfo = null;
+    if(bill.status==='with_department') setDueDate(bill); // fresh approval clock once it is live again
+    addHistory(bill, 'unarchived', null, '');
+  });
+}
 function deleteBill(billId, reason){
   const bill = bills.find(b=>b.id===billId);
   bill.deletedInfo = { by: session.name, at: new Date().toISOString(), reason };
@@ -1231,6 +1281,7 @@ async function persistAndRender(msg, affectedIds){
 
 /* ---------------- query helpers ---------------- */
 function isInMyQueue(bill){
+  if(bill.archived) return false;
   if(session.type==='department'){
     const asProcessor = bill.status==='with_department' && bill.currentHolder===session.id;
     const asReturnRecipient = bill.status==='returned_to_branch' && bill.currentHolder==='dept-return:'+session.id;
@@ -1252,7 +1303,11 @@ function isMyBill(bill){
   return false;
 }
 function canEditBill(bill){
-  if(bill.status==='approved' || bill.status==='paid' || bill.status==='deleted') return false;
+  if(bill.status==='deleted') return false;
+  // Admin can correct any bill (even approved/paid or archived) — every change is written to the movement trail.
+  if(session.type==='admin') return true;
+  if(bill.archived) return false;
+  if(bill.status==='approved' || bill.status==='paid') return false;
   if(isMyBill(bill)) return true;
   if(session.type==='department' && (session.id==='finance' || session.id==='audit')) return true;
   return false;
@@ -1262,14 +1317,14 @@ function canDeleteBill(bill){
   return session.type==='department' && session.id==='finance';
 }
 function isProcessorItem(bill){
-  return session.type==='department' && bill.status==='with_department' && bill.currentHolder===session.id && bill.acknowledged;
+  return !bill.archived && session.type==='department' && bill.status==='with_department' && bill.currentHolder===session.id && bill.acknowledged;
 }
 function isIncomingItem(bill){
   if(!isInMyQueue(bill)) return false;
   return !bill.acknowledged;
 }
 function isPaymentItem(bill){
-  if(bill.status!=='approved') return false;
+  if(bill.archived || bill.status!=='approved') return false;
   if(session.type==='department') return session.id==='finance' && bill.currentHolder==='finance';
   if(session.type==='branch') return bill.currentHolder==='branch:'+session.name;
   return false;
@@ -1277,10 +1332,25 @@ function isPaymentItem(bill){
 function myProcessorBillIds(){
   return bills.filter(isProcessorItem).map(b=>b.id);
 }
-function visibleBills(){
+function allVisibleBills(){
   // scope: branches only ever see bills they personally submitted. departments & admin see everything.
   if(session.type==='branch') return bills.filter(b=>b.originType==='branch' && b.originId===session.name);
   return bills.slice();
+}
+// Active register: archived bills are kept out of every live view, count and queue.
+function visibleBills(){ return allVisibleBills().filter(b=>!b.archived); }
+function archivedVisibleBills(){ return allVisibleBills().filter(b=>b.archived); }
+function bulkEligible(bill){
+  // can this bill be re-sent to another department in bulk by the current login?
+  if(bill.archived || bill.status==='deleted') return false;
+  if(session.type==='department') return isProcessorItem(bill);
+  if(session.type==='admin') return bill.status==='with_department';
+  return false;
+}
+function canSelectBill(bill){
+  if(bill.archived) return session.type==='admin';
+  if(session.type==='admin') return bill.status!=='deleted';
+  return bulkEligible(bill);
 }
 function statusInfo(bill){
   if(bill.status==='deleted') return {label:'Deleted', cls:'rejected'};
@@ -1314,6 +1384,8 @@ function actionLabel(h){
     case 'sent_for_branch_payment': return 'Sent to branch for payment';
     case 'paid': return 'Payment recorded';
     case 'edited': return 'Bill details edited';
+    case 'archived': return 'Moved to Archive';
+    case 'unarchived': return 'Restored from Archive';
     case 'deleted': return 'Deleted by Finance';
     default: return h.action;
   }
@@ -1483,6 +1555,7 @@ function renderApp(){
         <button class="tab" data-tab="queue">My Queue <span class="count" id="queueCount">0</span></button>
         ${session.type!=='department' ? `<button class="tab" data-tab="departments">Departments</button>` : ''}
         <button class="tab" data-tab="track">${session.type==='branch' ? 'My Bills' : 'Track All Bills'}</button>
+        <button class="tab" data-tab="archive">Archive <span class="count" id="archiveCount">0</span></button>
         ${session.type!=='branch' ? `<button class="tab" data-tab="mybills">My Logged Bills</button>` : ''}
         ${session.type==='admin' ? `<button class="tab" data-tab="users">Manage Logins</button>` : ''}
       </nav>
@@ -1542,6 +1615,8 @@ function render(){
   const queueN = bills.filter(b=> isInMyQueue(b) && !isIncomingItem(b)).length;
   const qEl = document.getElementById('queueCount');
   if(qEl) qEl.textContent = queueN;
+  const arEl = document.getElementById('archiveCount');
+  if(arEl) arEl.textContent = archivedVisibleBills().length;
 
   const pwWrap = document.getElementById('pwPanelWrap');
   pwWrap.innerHTML = pwPanelOpen ? renderPwPanel() : '';
@@ -1558,6 +1633,7 @@ function render(){
   else if(tab==='queue') content.innerHTML = renderQueue();
   else if(tab==='departments') content.innerHTML = renderDepartments();
   else if(tab==='track') content.innerHTML = renderTrack();
+  else if(tab==='archive') content.innerHTML = renderArchive();
   else if(tab==='mybills') content.innerHTML = renderMyLoggedBills();
   else if(tab==='users' && session.type==='admin') content.innerHTML = renderUsers();
 
@@ -1667,6 +1743,7 @@ function renderDashboard(){
       <div class="surface stat-card approved clickable" data-goto-status="paid"><div class="num">${paid}</div><div class="lbl">Paid</div></div>
       <div class="surface stat-card rejected clickable" data-goto-status="rejected"><div class="num">${rejected}</div><div class="lbl">Rejected</div></div>
       <div class="surface stat-card rejected clickable" data-goto-status="deleted"><div class="num">${deleted}</div><div class="lbl">Deleted (data-entry errors)</div></div>
+      <div class="surface stat-card clickable" data-goto-tab="archive"><div class="num">${archivedVisibleBills().length}</div><div class="lbl">In Archive (not counted above)</div></div>
     </div>
     ${loadSection}
     <h3 class="section-h">${feedTitle}</h3>
@@ -1795,24 +1872,110 @@ function renderImportPreview(){
   `;
 }
 
-/* ---------------- bulk mark bar ---------------- */
-function bulkMarkBar(eligibleIds){
-  if(session.type!=='department' || !eligibleIds.length) return '';
-  const otherDepts = DEPARTMENTS.filter(d=>d.id!==session.id);
-  const selectedCount = eligibleIds.filter(id=>selectedBillIds.has(id)).length;
-  const allSelected = selectedCount>0 && selectedCount===eligibleIds.length;
-  return `
-    <div class="surface bulk-bar">
+/* ---------------- bulk bar ---------------- */
+function bulkBar(list, context){
+  const selectable = list.filter(canSelectBill);
+  if(!selectable.length) return '';
+  const selected = selectable.filter(b=>selectedBillIds.has(b.id));
+  const n = selected.length;
+  const isAdmin = session.type==='admin';
+  const allSelected = n>0 && n===selectable.length;
+  const head = `
       <label class="bulk-select-all">
-        <input type="checkbox" id="selectAllBills" ${allSelected?'checked':''}>
-        Select all (${eligibleIds.length})
+        <input type="checkbox" class="selectAllBills" data-ids="${selectable.map(b=>b.id).join(',')}" ${allSelected?'checked':''}>
+        Select all (${selectable.length})
       </label>
-      <span class="form-note">${selectedCount} selected</span>
+      <span class="form-note">${n} selected</span>`;
+
+  if(context==='archive'){
+    return `<div class="surface bulk-bar">${head}
+      <button class="primary small" id="btnBulkUnarchive" ${n===0?'disabled':''}>Restore ${n||''} selected to the register</button>
+    </div>`;
+  }
+
+  let targets = DEPARTMENTS.filter(d=>d.id!==session.id);
+  if(session.type==='department' && session.id==='gm') targets = DEPARTMENTS.filter(d=>d.id==='finance'); // GM only sends on to Finance
+  if(!targets.some(d=>d.id===bulkTarget)) bulkTarget = targets[0] ? targets[0].id : '';
+  const eligibleN = selected.filter(bulkEligible).length;
+  const note = (isAdmin && n>eligibleN)
+    ? `<span class="form-note">${eligibleN} of ${n} can be re-sent (only bills currently with a department).</span>` : '';
+  return `
+    <div class="surface bulk-bar">${head}
       <select id="bulkMarkSelect" class="bulk-select">
-        ${otherDepts.map(d=>`<option value="${d.id}">${d.name}</option>`).join('')}
+        ${targets.map(d=>`<option value="${d.id}" ${bulkTarget===d.id?'selected':''}>${escapeHtml(d.name)}</option>`).join('')}
       </select>
-      <input type="text" id="bulkRemark" placeholder="Remarks (applied to all selected)" class="bulk-remark">
-      <button class="primary small" id="btnBulkMark" ${selectedCount===0?'disabled':''}>Mark ${selectedCount||''} selected on</button>
+      <input type="text" id="bulkRemark" placeholder="Remarks (applied to all selected)" class="bulk-remark" value="${escapeHtml(bulkRemarkText)}">
+      <button class="primary small" id="btnBulkMark" ${eligibleN===0?'disabled':''}>Send ${eligibleN||''} selected to department</button>
+      ${note}
+      ${isAdmin ? `<div class="archive-row">
+        <span class="form-note" style="white-space:nowrap;">Already cleared / old bills:</span>
+        <input type="text" id="bulkArchiveNote" placeholder="Archive note (optional) — e.g. Settled before platform went live" class="bulk-remark" value="${escapeHtml(bulkArchiveText)}">
+        <button class="ghost small" id="btnBulkArchive" ${n===0?'disabled':''}>Move ${n||''} selected to Archive</button>
+      </div>` : ''}
+    </div>
+  `;
+}
+
+/* ---------------- bill table ---------------- */
+function tsvCell(v){ return String(v==null?'':v).replace(/[\t\r\n]+/g,' ').trim(); }
+function renderBillTable(list, opts){
+  opts = opts || {};
+  const tid = opts.id || 'tbl';
+  const archiveCtx = opts.context==='archive';
+  const selectable = list.filter(canSelectBill);
+  const hasChecks = selectable.length>0;
+  const allIds = selectable.map(b=>b.id);
+  const allChecked = allIds.length>0 && allIds.every(id=>selectedBillIds.has(id));
+  const head = ['Bill No','Party','Amount (₹)','Bill Date','Branch / Origin','Status','Due','Logged On'];
+  if(archiveCtx) head.push('Archived On','Archive Note');
+  const colCount = head.length + (hasChecks?1:0) + 1;
+  const tsv = [head.join('\t')];
+
+  let rows = '';
+  list.forEach(b=>{
+    const st = statusInfo(b);
+    const due = b.archived ? null : dueInfo(b);
+    const open = expandedId===b.id;
+    const amt = Number(b.amount).toFixed(2);
+    const line = [b.billNo, b.vendor, amt, fmtDateOnly(b.billDate), b.branch, st.label, due?due.label:'', fmtDate(b.createdAt)];
+    if(archiveCtx) line.push(b.archivedInfo ? fmtDate(b.archivedInfo.at) : '', b.archivedInfo ? (b.archivedInfo.note||'') : '');
+    tsv.push(line.map(tsvCell).join('\t'));
+
+    rows += `
+      <tr class="bill-row ${open?'open':''}" data-toggle="${b.id}">
+        ${hasChecks ? `<td class="cell-check" onclick="event.stopPropagation()">${canSelectBill(b) ? `<input type="checkbox" class="billSelect" data-bill="${b.id}" ${selectedBillIds.has(b.id)?'checked':''}>` : ''}</td>` : ''}
+        <td class="mono">${escapeHtml(b.billNo)}</td>
+        <td>${escapeHtml(b.vendor)}</td>
+        <td class="num mono">${amt}</td>
+        <td class="nowrap">${fmtDateOnly(b.billDate)}</td>
+        <td>${escapeHtml(b.branch)}</td>
+        <td><span class="pill ${st.cls}">${escapeHtml(st.label)}</span></td>
+        <td class="nowrap">${due ? `<span class="pill due-${due.cls}">${escapeHtml(due.label)}</span>` : ''}</td>
+        <td class="nowrap">${fmtDate(b.createdAt)}</td>
+        ${archiveCtx ? `<td class="nowrap">${b.archivedInfo ? fmtDate(b.archivedInfo.at) : ''}</td><td>${escapeHtml(b.archivedInfo ? (b.archivedInfo.note||'') : '')}</td>` : ''}
+        <td class="chev">${open ? '▾' : '▸'}</td>
+      </tr>
+      ${open ? `<tr class="detail-row"><td colspan="${colCount}"><div class="bill-detail open">${renderBillDetail(b, isInMyQueue(b))}</div></td></tr>` : ''}
+    `;
+  });
+  tableCopyStore[tid] = tsv.join('\r\n');
+
+  return `
+    <div class="surface" style="margin-bottom:24px; padding:0; overflow:hidden;">
+      <div class="table-tools">
+        <span>${list.length} bill${list.length===1?'':'s'} &middot; click a row to open its trail &amp; actions</span>
+        <button type="button" class="ghost small btnCopyTable" data-table="${tid}">Copy table for Excel</button>
+      </div>
+      <div class="table-wrap">
+        <table class="bill-table">
+          <thead><tr>
+            ${hasChecks ? `<th class="cell-check"><input type="checkbox" class="selectAllBills" data-ids="${allIds.join(',')}" ${allChecked?'checked':''} title="Select all in this table"></th>` : ''}
+            ${head.map((h,i)=>`<th class="${i===2?'num':''}">${escapeHtml(h)}</th>`).join('')}
+            <th></th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
     </div>
   `;
 }
@@ -1836,7 +1999,7 @@ function renderPendingReceive(){
     <h2 class="panel-title">Pending to Receive — ${session.name}</h2>
     <p class="panel-sub">${subText}</p>
     <div id="flashNotice" class="notice"></div>
-    <div class="surface">${incoming.map(b=>renderBillCard(b, true, false)).join('')}</div>
+    ${renderBillTable(incoming, {id:'pending'})}
   `;
 }
 
@@ -1857,26 +2020,25 @@ function renderQueue(){
   const inProgress = mine.filter(isProcessorItem);
   const payment = mine.filter(isPaymentItem);
   const needsAttention = mine.filter(b => !isProcessorItem(b) && !isPaymentItem(b));
-  const bulkIds = inProgress.map(b=>b.id);
 
   let sections = '';
   if(payment.length){
     sections += `
       <h3 class="section-h" style="margin-top:4px;">Approved — ready for payment (${payment.length})</h3>
-      <div class="surface" style="margin-bottom:24px;">${payment.map(b=>renderBillCard(b, true, false)).join('')}</div>
+      ${renderBillTable(payment, {id:'queue-payment'})}
     `;
   }
   if(needsAttention.length){
     sections += `
       <h3 class="section-h">Needs your attention (${needsAttention.length})</h3>
-      <div class="surface" style="margin-bottom:24px;">${needsAttention.map(b=>renderBillCard(b, true, false)).join('')}</div>
+      ${renderBillTable(needsAttention, {id:'queue-attention'})}
     `;
   }
   if(inProgress.length){
     sections += `
       <h3 class="section-h">In progress (${inProgress.length})</h3>
-      ${bulkMarkBar(bulkIds)}
-      <div class="surface">${inProgress.map(b=>renderBillCard(b, true, bulkIds.includes(b.id))).join('')}</div>
+      ${bulkBar(inProgress, 'active')}
+      ${renderBillTable(inProgress, {id:'queue-progress'})}
     `;
   }
 
@@ -1900,11 +2062,9 @@ function renderDepartments(){
   const list = scoped
     .filter(b=>b.status==='with_department' && b.currentHolder===deptTab)
     .sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
-  const isOwnDept = session.type==='department' && deptTab===session.id;
-  const bulkIds = isOwnDept ? list.map(b=>b.id) : [];
 
   const body = list.length
-    ? `${bulkMarkBar(bulkIds)}<div class="surface">${list.map(b=>renderBillCard(b, isInMyQueue(b), bulkIds.includes(b.id))).join('')}</div>`
+    ? `${bulkBar(list, 'active')}${renderBillTable(list, {id:'dept-'+deptTab})}`
     : `<div class="surface empty"><b>Nothing pending here</b>No bills are currently with ${escapeHtml(activeDept.name)}${session.type==='branch' ? ' from ' + escapeHtml(session.name) : ''}.</div>`;
 
   const introText = session.type==='branch'
@@ -1922,9 +2082,9 @@ function renderDepartments(){
 /* ---------------- track ---------------- */
 /* ---------------- my logged bills (department/admin) ---------------- */
 function renderMyLoggedBills(){
-  const mine = bills.filter(isMyBill).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+  const mine = bills.filter(b=>isMyBill(b) && !b.archived).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
   const body = mine.length
-    ? `<div class="surface">${mine.map(b=>renderBillCard(b, isInMyQueue(b))).join('')}</div>`
+    ? renderBillTable(mine, {id:'mybills'})
     : `<div class="surface empty"><b>Nothing logged yet</b>Bills you personally submit will appear here, with an edit option while they're still moving.</div>`;
   return `
     <h2 class="panel-title">My Logged Bills — ${session.name}</h2>
@@ -1944,6 +2104,7 @@ function filteredTrackBills(){
   }
   if(session.type!=='branch' && trackFilters.dept!=='all') list = list.filter(b=> b.status==='with_department' && b.currentHolder===trackFilters.dept);
   if(session.type!=='branch' && trackFilters.branch!=='all') list = list.filter(b=> b.originType==='branch' && b.originId===trackFilters.branch);
+  if(trackFilters.before) list = list.filter(b=> b.billDate && b.billDate <= trackFilters.before);
   list.sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
   return list;
 }
@@ -1979,7 +2140,7 @@ function renderTrack(){
       </select>` : '';
 
   const body = list.length
-    ? `<div class="surface">${list.map(b=>renderBillCard(b, isInMyQueue(b))).join('')}</div>`
+    ? `${bulkBar(list, 'active')}${renderBillTable(list, {id:'track'})}`
     : `<div class="surface empty"><b>No bills match this view</b>Try clearing a filter${session.type==='branch' ? ', or log your first bill from the New Bill Entry tab.' : ', or check back once branches log bills.'}</div>`;
 
   return `
@@ -2001,12 +2162,33 @@ function renderTrack(){
         </select>
         ${deptFilterHtml}
         ${branchFilterHtml}
+        <label class="form-note" style="display:flex; align-items:center; gap:6px; white-space:nowrap;">Bill date on/before
+          <input type="date" id="trackBefore" value="${escapeHtml(trackFilters.before||'')}" style="flex:none; min-width:0;">
+        </label>
       </div>
       <div class="btn-row" style="margin-top:14px;">
         <button type="button" class="ghost small" id="btnResetFilters">Reset filters</button>
         <button type="button" class="ghost small" id="btnExportCsv">Export CSV</button>
       </div>
     </div>
+    ${body}
+  `;
+}
+
+/* ---------------- archive ---------------- */
+function renderArchive(){
+  const list = archivedVisibleBills().sort((a,b)=>new Date(b.archivedInfo?.at||b.createdAt)-new Date(a.archivedInfo?.at||a.createdAt));
+  const isAdmin = session.type==='admin';
+  const sub = isAdmin
+    ? 'Old or already-cleared bills the administrator has set aside. They are kept for reference but do not appear in any queue, count, overdue list or department view. Select bills and restore them if one was archived by mistake.'
+    : 'Old or already-cleared bills set aside by the administrator. They are kept for reference only and are not counted anywhere else.';
+  const body = list.length
+    ? `${isAdmin ? bulkBar(list, 'archive') : ''}${renderBillTable(list, {id:'archive', context:'archive'})}`
+    : `<div class="surface empty"><b>Archive is empty</b>${isAdmin ? 'Select bills in Track All Bills or Departments and choose “Move to Archive”.' : 'Nothing has been archived.'}</div>`;
+  return `
+    <h2 class="panel-title">Archive</h2>
+    <p class="panel-sub">${sub}</p>
+    <div id="flashNotice" class="notice"></div>
     ${body}
   `;
 }
@@ -2122,7 +2304,7 @@ function renderPaymentBox(bill){
   `;
 }
 
-function renderBillCard(bill, actionable, selectable){
+function renderBillDetail(bill, actionable){
   const st = statusInfo(bill);
   const due = dueInfo(bill);
   const open = expandedId===bill.id;
@@ -2246,9 +2428,15 @@ function renderBillCard(bill, actionable, selectable){
   const canEdit = !editing && !deleting && canEditBill(bill);
   const canDelete = !editing && !deleting && canDeleteBill(bill);
   const showEditHere = canEdit && !actionable; // when actionable+processing, Edit is already inline in the action box above
-  const standaloneBtnRow = (showEditHere || canDelete)
-    ? `<div class="btn-row" style="margin-top:14px;">
+  const archiveCtl = (!editing && !deleting && session.type==='admin' && bill.status!=='deleted')
+    ? (bill.archived
+        ? `<button class="ghost small btnUnarchiveOne" data-bill="${bill.id}">Restore from Archive</button>`
+        : `<input type="text" class="archiveNote" data-bill="${bill.id}" placeholder="Archive note (optional)" style="min-width:230px; padding:7px 10px; font-size:13px;"><button class="ghost small btnArchiveOne" data-bill="${bill.id}">Move to Archive</button>`)
+    : '';
+  const standaloneBtnRow = (showEditHere || canDelete || archiveCtl)
+    ? `<div class="btn-row" style="margin-top:14px; align-items:center;">
         ${showEditHere ? `<button class="ghost small btnEdit" data-bill="${bill.id}">Edit bill details</button>` : ''}
+        ${archiveCtl}
         ${canDelete ? `<button class="ghost small btnDeletePrompt" data-bill="${bill.id}" style="border-color:var(--rejected); color:var(--rejected);">Delete bill</button>` : ''}
       </div>`
     : '';
@@ -2270,8 +2458,16 @@ function renderBillCard(bill, actionable, selectable){
     </div>
   ` : '';
 
+  const archivedInfoHtml = (bill.archived && bill.archivedInfo) ? `
+    <div class="bill-desc" style="border-left:3px solid var(--ink-soft);">
+      <b>In Archive</b>${bill.archivedInfo.note ? '<br>' + escapeHtml(bill.archivedInfo.note) : ''}
+      <br><span style="color:var(--ink-soft); font-size:12px;">By ${escapeHtml(bill.archivedInfo.by)} on ${fmtDate(bill.archivedInfo.at)}</span>
+    </div>
+  ` : '';
+
   const bodyHtml = editing ? renderEditForm(bill) : deleting ? renderDeleteForm(bill) : `
     <div class="bill-desc">${escapeHtml(bill.description)}</div>
+    ${archivedInfoHtml}
     ${paymentInfoHtml}
     ${deletedInfoHtml}
     <h4 class="section-h">Movement trail</h4>
@@ -2280,30 +2476,7 @@ function renderBillCard(bill, actionable, selectable){
     ${standaloneBtnRow}
   `;
 
-  return `
-    <div class="bill-card">
-      <div class="bill-top" data-toggle="${bill.id}">
-        <div style="display:flex; align-items:flex-start; gap:12px;">
-          ${selectable ? `<label class="bill-check" onclick="event.stopPropagation()">
-            <input type="checkbox" class="billSelect" data-bill="${bill.id}" ${selectedBillIds.has(bill.id)?'checked':''}>
-          </label>` : ''}
-          <div>
-            <div class="bill-id">${bill.id} · ${escapeHtml(bill.billNo)}</div>
-            <div class="bill-title">${escapeHtml(bill.vendor)}</div>
-            <div class="bill-meta">${escapeHtml(bill.branch)} &nbsp;·&nbsp; Bill dated ${fmtDateOnly(bill.billDate)} &nbsp;·&nbsp; Logged ${fmtDate(bill.createdAt)}</div>
-          </div>
-        </div>
-        <div style="text-align:right;">
-          <div class="bill-amount">${fmtMoney(bill.amount)}</div>
-          <div style="margin-top:6px;"><span class="pill ${st.cls}">${escapeHtml(st.label)}</span></div>
-          ${due ? `<div style="margin-top:6px;"><span class="pill due-${due.cls}">${escapeHtml(due.label)}</span></div>` : ''}
-        </div>
-      </div>
-      <div class="bill-detail ${open?'open':''}" id="detail-${bill.id}">
-        ${bodyHtml}
-      </div>
-    </div>
-  `;
+  return bodyHtml;
 }
 
 function renderEditForm(bill){
@@ -2362,6 +2535,7 @@ function renderDeleteForm(bill){
 function attachHandlers(){
   document.querySelectorAll('[data-toggle]').forEach(el=>{
     el.addEventListener('click', ()=>{
+      if(window.getSelection && String(window.getSelection()).length) return; // user is selecting text to copy — don't collapse the row
       const id = el.dataset.toggle;
       expandedId = expandedId===id ? null : id;
       render();
@@ -2375,27 +2549,97 @@ function attachHandlers(){
       render();
     });
   });
-  const selectAllEl = document.getElementById('selectAllBills');
-  if(selectAllEl){
-    selectAllEl.addEventListener('change', ()=>{
-      const ids = myProcessorBillIds();
-      if(selectAllEl.checked) ids.forEach(id=>selectedBillIds.add(id));
+  document.querySelectorAll('.selectAllBills').forEach(el=>{
+    el.addEventListener('change', ()=>{
+      const ids = (el.dataset.ids||'').split(',').filter(Boolean);
+      if(el.checked) ids.forEach(id=>selectedBillIds.add(id));
       else ids.forEach(id=>selectedBillIds.delete(id));
       render();
     });
-  }
+  });
+  document.querySelectorAll('.btnCopyTable').forEach(btn=>{
+    btn.addEventListener('click', async ()=>{
+      const text = tableCopyStore[btn.dataset.table] || '';
+      let ok = false;
+      try{ await navigator.clipboard.writeText(text); ok = true; }
+      catch(e){
+        try{
+          const ta = document.createElement('textarea');
+          ta.value = text; ta.style.position='fixed'; ta.style.opacity='0';
+          document.body.appendChild(ta); ta.select();
+          ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+        }catch(e2){ ok = false; }
+      }
+      flashNotice(ok ? 'Table copied — paste it straight into Excel.' : 'Could not copy automatically — select the table and press Ctrl+C.', !ok);
+    });
+  });
+  const bulkTargetEl = document.getElementById('bulkMarkSelect');
+  if(bulkTargetEl) bulkTargetEl.addEventListener('change', ()=>{ bulkTarget = bulkTargetEl.value; });
+  const bulkRemarkEl = document.getElementById('bulkRemark');
+  if(bulkRemarkEl) bulkRemarkEl.addEventListener('input', ()=>{ bulkRemarkText = bulkRemarkEl.value; });
+  const bulkArchiveEl = document.getElementById('bulkArchiveNote');
+  if(bulkArchiveEl) bulkArchiveEl.addEventListener('input', ()=>{ bulkArchiveText = bulkArchiveEl.value; });
+
+  // ids ticked in the table(s) currently on screen — never anything hidden by a filter or another tab
+  const checkedIds = ()=> Array.from(document.querySelectorAll('.billSelect:checked')).map(c=>c.dataset.bill);
+
   const bulkMarkBtn = document.getElementById('btnBulkMark');
   if(bulkMarkBtn){
     bulkMarkBtn.addEventListener('click', async ()=>{
-      const deptSel = document.getElementById('bulkMarkSelect');
-      const remarkEl = document.getElementById('bulkRemark');
-      const ids = myProcessorBillIds().filter(id=>selectedBillIds.has(id));
-      if(!ids.length) return;
-      ids.forEach(id=> markForward(id, deptSel.value, remarkEl.value));
-      selectedBillIds.clear();
-      await persistAndRender(`Marked ${ids.length} bill${ids.length===1?'':'s'} on to ` + deptById(deptSel.value).name + '.', ids);
+      const target = (session.type==='department' && session.id==='gm') ? 'finance' : bulkTarget;
+      if(!target) return;
+      const chosen = checkedIds().map(id=>bills.find(b=>b.id===id)).filter(b=>b && bulkEligible(b));
+      const toMove = chosen.filter(b=> !(b.status==='with_department' && b.currentHolder===target));
+      const skipped = chosen.length - toMove.length;
+      if(!toMove.length){ flashNotice('Those bills are already with ' + deptById(target).name + '.', true); return; }
+      const ids = toMove.map(b=>b.id);
+      ids.forEach(id=> markForward(id, target, bulkRemarkText));
+      selectedBillIds.clear(); bulkRemarkText = '';
+      await persistAndRender(`Sent ${ids.length} bill${ids.length===1?'':'s'} to ${deptById(target).name}.` + (skipped ? ` ${skipped} already there — left as is.` : ''), ids);
     });
   }
+  const bulkArchiveBtn = document.getElementById('btnBulkArchive');
+  if(bulkArchiveBtn){
+    bulkArchiveBtn.addEventListener('click', async ()=>{
+      if(session.type!=='admin') return;
+      const ids = checkedIds().filter(id=>{ const b=bills.find(x=>x.id===id); return b && !b.archived && b.status!=='deleted'; });
+      if(!ids.length) return;
+      archiveBills(ids, bulkArchiveText);
+      selectedBillIds.clear(); bulkArchiveText = '';
+      await persistAndRender(`Moved ${ids.length} bill${ids.length===1?'':'s'} to the Archive.`, ids);
+    });
+  }
+  const bulkUnarchiveBtn = document.getElementById('btnBulkUnarchive');
+  if(bulkUnarchiveBtn){
+    bulkUnarchiveBtn.addEventListener('click', async ()=>{
+      if(session.type!=='admin') return;
+      const ids = checkedIds().filter(id=>{ const b=bills.find(x=>x.id===id); return b && b.archived; });
+      if(!ids.length) return;
+      unarchiveBills(ids);
+      selectedBillIds.clear();
+      await persistAndRender(`Restored ${ids.length} bill${ids.length===1?'':'s'} to the active register.`, ids);
+    });
+  }
+  document.querySelectorAll('.btnArchiveOne').forEach(btn=>{
+    btn.addEventListener('click', async ()=>{
+      if(session.type!=='admin') return;
+      const id = btn.dataset.bill;
+      const noteEl = document.querySelector(`.archiveNote[data-bill="${id}"]`);
+      archiveBills([id], noteEl ? noteEl.value : '');
+      expandedId = null;
+      await persistAndRender('Bill moved to the Archive.', [id]);
+    });
+  });
+  document.querySelectorAll('.btnUnarchiveOne').forEach(btn=>{
+    btn.addEventListener('click', async ()=>{
+      if(session.type!=='admin') return;
+      const id = btn.dataset.bill;
+      unarchiveBills([id]);
+      expandedId = null;
+      await persistAndRender('Bill restored to the active register.', [id]);
+    });
+  });
 
   const form = document.getElementById('billForm');
   if(form){
@@ -2614,6 +2858,11 @@ function attachHandlers(){
       render();
     });
   });
+  document.querySelectorAll('.stat-card[data-goto-tab]').forEach(card=>{
+    card.addEventListener('click', ()=>{
+      tab = card.dataset.gotoTab; expandedId = null; selectedBillIds.clear(); render();
+    });
+  });
   document.querySelectorAll('.dept-load-item[data-goto-dept]').forEach(row=>{
     row.addEventListener('click', ()=>{
       trackFilters = {q:'', status:'with_department', dept:row.dataset.gotoDept, branch:'all'};
@@ -2653,20 +2902,24 @@ function attachHandlers(){
     searchEl.addEventListener('input', ()=>{
       const pos = searchEl.selectionStart;
       trackFilters.q = searchEl.value;
+      selectedBillIds.clear();
       render();
       const el2 = document.getElementById('trackSearch');
       if(el2){ el2.focus(); el2.setSelectionRange(pos,pos); }
     });
   }
   const statusEl = document.getElementById('trackStatus');
-  if(statusEl) statusEl.addEventListener('change', ()=>{ trackFilters.status = statusEl.value; render(); });
+  if(statusEl) statusEl.addEventListener('change', ()=>{ trackFilters.status = statusEl.value; selectedBillIds.clear(); render(); });
   const deptEl = document.getElementById('trackDept');
-  if(deptEl) deptEl.addEventListener('change', ()=>{ trackFilters.dept = deptEl.value; render(); });
+  if(deptEl) deptEl.addEventListener('change', ()=>{ trackFilters.dept = deptEl.value; selectedBillIds.clear(); render(); });
   const branchEl = document.getElementById('trackBranch');
-  if(branchEl) branchEl.addEventListener('change', ()=>{ trackFilters.branch = branchEl.value; render(); });
+  if(branchEl) branchEl.addEventListener('change', ()=>{ trackFilters.branch = branchEl.value; selectedBillIds.clear(); render(); });
+  const beforeEl = document.getElementById('trackBefore');
+  if(beforeEl) beforeEl.addEventListener('change', ()=>{ trackFilters.before = beforeEl.value; selectedBillIds.clear(); render(); });
   const resetFiltersBtn = document.getElementById('btnResetFilters');
   if(resetFiltersBtn) resetFiltersBtn.addEventListener('click', ()=>{
-    trackFilters = {q:'', status:'all', dept:'all', branch:'all'};
+    trackFilters = {q:'', status:'all', dept:'all', branch:'all', before:''};
+    selectedBillIds.clear();
     render();
   });
   const exportCsvBtn = document.getElementById('btnExportCsv');
