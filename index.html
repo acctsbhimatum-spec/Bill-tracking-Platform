@@ -790,6 +790,7 @@ let bulkRemarkText = '';
 let bulkArchiveText = '';
 let tableCopyStore = {};
 let dupIds = new Set();
+let dupScope = 'all';
 let addBranchError = '';
 let addDeptError = '';
 let connectionWarning = '';
@@ -1622,6 +1623,7 @@ function renderApp(){
         <button class="tab" data-tab="queue">My Queue <span class="count" id="queueCount">0</span></button>
         ${session.type!=='department' ? `<button class="tab" data-tab="departments">Departments</button>` : ''}
         <button class="tab" data-tab="track">${session.type==='branch' ? 'My Bills' : 'Track All Bills'}</button>
+        <button class="tab" data-tab="duplicates">Duplicates <span class="count" id="dupCount">0</span></button>
         <button class="tab" data-tab="archive">Archive <span class="count" id="archiveCount">0</span></button>
         ${session.type!=='branch' ? `<button class="tab" data-tab="mybills">My Logged Bills</button>` : ''}
         ${session.type==='admin' ? `<button class="tab" data-tab="users">Manage Logins</button>` : ''}
@@ -1683,6 +1685,8 @@ function render(){
   const queueN = bills.filter(b=> isInMyQueue(b) && !isIncomingItem(b)).length;
   const qEl = document.getElementById('queueCount');
   if(qEl) qEl.textContent = queueN;
+  const dpEl = document.getElementById('dupCount');
+  if(dpEl) dpEl.textContent = visibleBills().filter(b=>dupIds.has(b.id)).length;
   const arEl = document.getElementById('archiveCount');
   if(arEl) arEl.textContent = archivedVisibleBills().length;
 
@@ -1701,6 +1705,7 @@ function render(){
   else if(tab==='queue') content.innerHTML = renderQueue();
   else if(tab==='departments') content.innerHTML = renderDepartments();
   else if(tab==='track') content.innerHTML = renderTrack();
+  else if(tab==='duplicates') content.innerHTML = renderDuplicates();
   else if(tab==='archive') content.innerHTML = renderArchive();
   else if(tab==='mybills') content.innerHTML = renderMyLoggedBills();
   else if(tab==='users' && session.type==='admin') content.innerHTML = renderUsers();
@@ -2093,6 +2098,7 @@ function renderPendingReceive(){
     <h2 class="panel-title">Pending to Receive — ${session.name}</h2>
     <p class="panel-sub">${subText}</p>
     <div id="flashNotice" class="notice"></div>
+    ${dupBanner()}
     ${renderBillTable(incoming, {id:'pending'})}
   `;
 }
@@ -2140,6 +2146,7 @@ function renderQueue(){
     <h2 class="panel-title">My Queue — ${label}</h2>
     <p class="panel-sub">Verify, add remarks, and mark them on — tick a few and mark them on together.</p>
     <div id="flashNotice" class="notice"></div>
+    ${dupBanner()}
     ${sections}
   `;
 }
@@ -2273,6 +2280,46 @@ function renderTrack(){
         <button type="button" class="ghost small" id="btnExportCsv">Export CSV</button>
       </div>
     </div>
+    ${body}
+  `;
+}
+
+/* ---------------- duplicates ---------------- */
+function isPendingWithMe(b){
+  return session.type==='department' && !b.archived && b.status==='with_department' && b.currentHolder===session.id;
+}
+function dupBanner(){
+  if(session.type!=='department') return '';
+  const n = bills.filter(b=>isPendingWithMe(b) && dupIds.has(b.id)).length;
+  if(!n) return '';
+  return `<div class="notice show" style="position:static; margin-bottom:16px; border-color:var(--hold); color:var(--hold); display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+    <span><b>${n} bill${n===1?'':'s'} pending with ${escapeHtml(session.name)} ${n===1?'looks like a duplicate':'look like duplicates'}</b> — marked “Dup?” in the list below.</span>
+    <button type="button" class="ghost small" id="btnGoDupMine">Review them</button>
+  </div>`;
+}
+function renderDuplicates(){
+  const isDept = session.type==='department';
+  if(!isDept) dupScope = 'all';
+  const list = visibleBills()
+    .filter(b=>dupIds.has(b.id) && (dupScope!=='mine' || isPendingWithMe(b)))
+    .sort((a,b)=> (normKey(a.vendor)+normKey(a.billNo)).localeCompare(normKey(b.vendor)+normKey(b.billNo)) || new Date(b.createdAt)-new Date(a.createdAt));
+  const canAct = session.type==='admin' || (session.type==='department' && session.id==='finance');
+  const sub = 'Bills in the register that look like another bill: the same Bill No and Party, or the same Party, Amount and Bill Date. Look-alikes are listed next to each other. Open a row to see exactly which bill it matches.'
+    + (canAct ? ' ' + (session.type==='admin' ? 'Once you have confirmed the extra copy, tick it and move it to the Archive.' : 'Open the extra copy and use Delete bill, giving the reason.') : '');
+  const body = list.length
+    ? `${bulkBar(list, 'active')}${renderBillTable(list, {id:'duplicates'})}`
+    : `<div class="surface empty"><b>No duplicates found</b>${dupScope==='mine' ? 'None of the bills pending with your department look like duplicates.' : 'Nothing in the active register matches another bill.'}</div>`;
+  const myN = isDept ? visibleBills().filter(b=>dupIds.has(b.id) && isPendingWithMe(b)).length : 0;
+  const scopeHtml = isDept ? `
+    <nav class="tabs subtabs" style="margin-bottom:16px;">
+      <button class="tab dept-subtab dupScopeBtn ${dupScope==='mine'?'active':''}" data-scope="mine">Pending with my department <span class="count">${myN}</span></button>
+      <button class="tab dept-subtab dupScopeBtn ${dupScope==='all'?'active':''}" data-scope="all">All duplicates <span class="count">${visibleBills().filter(b=>dupIds.has(b.id)).length}</span></button>
+    </nav>` : '';
+  return `
+    <h2 class="panel-title">Duplicate Bills</h2>
+    <p class="panel-sub">${sub}</p>
+    <div id="flashNotice" class="notice"></div>
+    ${scopeHtml}
     ${body}
   `;
 }
@@ -2484,6 +2531,7 @@ function renderBillDetail(bill, actionable){
           </div>
           <div class="btn-row" style="margin-top:12px;">
             <button class="primary small btnMark" data-bill="${bill.id}">${isGM ? 'Send to Finance' : 'Mark on'}</button>
+            ${(dupIds.has(bill.id) && !(bill.originType==='department' && bill.originId===session.id)) ? `<button class="ghost small btnReturnDup" data-bill="${bill.id}" style="border-color:var(--hold); color:var(--hold);">Return as duplicate</button>` : ''}
             ${isManagement ? `<button class="ghost small btnApprove" data-bill="${bill.id}" style="border-color:var(--approved); color:var(--approved);">Approve (final)</button>
             <button class="ghost small btnReject" data-bill="${bill.id}" style="border-color:var(--rejected); color:var(--rejected);">Reject</button>` : ''}
             ${canEditBill(bill) ? `<button class="ghost small btnEdit" data-bill="${bill.id}">Edit bill details</button>` : ''}
@@ -2836,6 +2884,22 @@ function attachHandlers(){
       returnBillTo(billId, targetType, targetId, remarkEl.value);
       await persistAndRender('Returned to ' + targetName + ' for correction.', [billId]);
     });
+  });
+  document.querySelectorAll('.btnReturnDup').forEach(btn=>{
+    btn.addEventListener('click', async ()=>{
+      const bill = bills.find(b=>b.id===btn.dataset.bill);
+      if(!bill) return;
+      const matches = findDuplicates(bill, bill.id).map(d=>d.bill.id);
+      const targetType = bill.originType==='branch' ? 'branch' : 'dept';
+      returnBillTo(bill.id, targetType, bill.originId, 'Possible duplicate of ' + (matches.join(', ') || 'another bill'));
+      const name = targetType==='branch' ? bill.originId : (deptById(bill.originId)?.name || bill.originId);
+      await persistAndRender('Returned to ' + name + ' as a possible duplicate.', [bill.id]);
+    });
+  });
+  const goDupMine = document.getElementById('btnGoDupMine');
+  if(goDupMine) goDupMine.addEventListener('click', ()=>{ dupScope='mine'; tab='duplicates'; expandedId=null; selectedBillIds.clear(); render(); });
+  document.querySelectorAll('.dupScopeBtn').forEach(btn=>{
+    btn.addEventListener('click', ()=>{ dupScope = btn.dataset.scope; selectedBillIds.clear(); render(); });
   });
   document.querySelectorAll('.btnApprove').forEach(btn=>{
     btn.addEventListener('click', async ()=>{
