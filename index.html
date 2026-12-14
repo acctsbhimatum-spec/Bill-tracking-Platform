@@ -1106,20 +1106,17 @@ function handleExcelFile(file){
   reader.readAsArrayBuffer(file);
 }
 function annotateImportDuplicates(){
-  const seen1 = {}, seen2 = {};
+  const seen1 = {};
   importRows.forEach((r,i)=>{
     if(!r.valid) return;
     const p = r.parsed;
-    const k1 = normKey(p.billNo)+'|'+normKey(p.vendor);
-    const k2 = normKey(p.vendor)+'|'+Number(p.amount)+'|'+p.billDate;
+    const k1 = normKey(p.billNo)+'|'+normKey(p.vendor)+'|'+p.billDate;
     const existing = findDuplicates(p);
     let inFile = null;
     if(seen1[k1]!==undefined) inFile = {row:seen1[k1]+1, reason:'same'};
-    else if(seen2[k2]!==undefined) inFile = {row:seen2[k2]+1, reason:'similar'};
     r.keepDup = false;
     if(existing.length || inFile) r.dup = {existing, inFile};
     if(seen1[k1]===undefined) seen1[k1] = i;
-    if(seen2[k2]===undefined) seen2[k2] = i;
   });
 }
 function importable(r){ return r.valid && (!r.dup || r.keepDup); }
@@ -1388,35 +1385,32 @@ function canSeeBill(b){
 }
 // Two ways a bill can be a duplicate:
 //  'same'    — same Bill No and same Party (case, spaces and punctuation ignored)
-//  'similar' — same Party, Amount and Bill Date, but a different Bill No
+// Bill No, Party and Bill Date must all match — the same Bill No often returns in a new financial year.
 // Deleted bills never count; archived bills do (re-entering an old cleared bill is exactly a duplicate).
 function findDuplicates(c, excludeId){
   const nNo = normKey(c.billNo), nParty = normKey(c.vendor), amt = Number(c.amount);
   const out = [];
   bills.forEach(b=>{
     if(b.id===excludeId || b.status==='deleted') return;
-    if(normKey(b.billNo)===nNo && normKey(b.vendor)===nParty) out.push({bill:b, reason:'same'});
-    else if(normKey(b.vendor)===nParty && Number(b.amount)===amt && b.billDate===c.billDate) out.push({bill:b, reason:'similar'});
+    if(normKey(b.billNo)===nNo && normKey(b.vendor)===nParty && b.billDate===c.billDate) out.push({bill:b, reason:'same'});
   });
   return out;
 }
 function dupMatchText(d){
   const b = d.bill;
-  const why = d.reason==='same' ? 'same Bill No and Party' : 'same Party, Amount and Bill Date';
+  const why = 'same Bill No, Party and Bill Date';
   if(!canSeeBill(b)) return 'Already logged by another branch (' + why + ')';
   return `${b.id} · Bill ${b.billNo} · ${b.vendor} · ${fmtMoney(b.amount)} · dated ${fmtDateOnly(b.billDate)} · ${b.branch} · ${statusInfo(b).label}${b.archived?' (in Archive)':''} — ${why}`;
 }
 function computeDuplicateIds(){
-  const k1 = {}, k2 = {};
+  const k1 = {};
   bills.forEach(b=>{
     if(b.status==='deleted') return;
-    const a = normKey(b.billNo)+'|'+normKey(b.vendor);
-    const c = normKey(b.vendor)+'|'+Number(b.amount)+'|'+b.billDate;
+    const a = normKey(b.billNo)+'|'+normKey(b.vendor)+'|'+b.billDate;
     (k1[a] = k1[a] || []).push(b.id);
-    (k2[c] = k2[c] || []).push(b.id);
   });
   const set = new Set();
-  [k1,k2].forEach(m=>Object.values(m).forEach(arr=>{ if(arr.length>1) arr.forEach(id=>set.add(id)); }));
+  Object.values(k1).forEach(arr=>{ if(arr.length>1) arr.forEach(id=>set.add(id)); });
   return set;
 }
 
@@ -1937,7 +1931,7 @@ function renderImportPreview(){
       const lines = [];
       r.dup.existing.slice(0,3).forEach(d=>lines.push('Already in register: ' + escapeHtml(dupMatchText(d))));
       if(r.dup.existing.length>3) lines.push('…and ' + (r.dup.existing.length-3) + ' more in the register');
-      if(r.dup.inFile) lines.push('Repeats row ' + r.dup.inFile.row + ' of this file (' + (r.dup.inFile.reason==='same' ? 'same Bill No and Party' : 'same Party, Amount and Bill Date') + ')');
+      if(r.dup.inFile) lines.push('Repeats row ' + r.dup.inFile.row + ' of this file (' + 'same Bill No, Party and Bill Date)');
       noteHtml = `<span style="color:var(--hold);">${lines.join('<br>')}</span>
         <label style="display:inline-flex; align-items:center; gap:6px; margin-left:8px; cursor:pointer; color:var(--ink);">
           <input type="checkbox" class="importKeepDup" data-i="${i}" ${r.keepDup?'checked':''}> Import anyway
@@ -2043,7 +2037,7 @@ function renderBillTable(list, opts){
     rows += `
       <tr class="bill-row ${open?'open':''}" data-toggle="${b.id}">
         ${hasChecks ? `<td class="cell-check" onclick="event.stopPropagation()">${canSelectBill(b) ? `<input type="checkbox" class="billSelect" data-bill="${b.id}" ${selectedBillIds.has(b.id)?'checked':''}>` : ''}</td>` : ''}
-        <td class="mono">${escapeHtml(b.billNo)}${dupIds.has(b.id) ? ' <span class="pill hold" title="Another bill has the same Bill No and Party, or the same Party, Amount and Date" style="font-family:Inter,sans-serif;">Dup?</span>' : ''}</td>
+        <td class="mono">${escapeHtml(b.billNo)}${dupIds.has(b.id) ? ' <span class="pill hold" title="Another bill has the same Bill No, Party and Bill Date" style="font-family:Inter,sans-serif;">Dup?</span>' : ''}</td>
         <td>${escapeHtml(b.vendor)}</td>
         <td class="num mono">${amt}</td>
         <td class="nowrap">${fmtDateOnly(b.billDate)}</td>
@@ -2304,7 +2298,7 @@ function renderDuplicates(){
     .filter(b=>dupIds.has(b.id) && (dupScope!=='mine' || isPendingWithMe(b)))
     .sort((a,b)=> (normKey(a.vendor)+normKey(a.billNo)).localeCompare(normKey(b.vendor)+normKey(b.billNo)) || new Date(b.createdAt)-new Date(a.createdAt));
   const canAct = session.type==='admin' || (session.type==='department' && session.id==='finance');
-  const sub = 'Bills in the register that look like another bill: the same Bill No and Party, or the same Party, Amount and Bill Date. Look-alikes are listed next to each other. Open a row to see exactly which bill it matches.'
+  const sub = 'Bills in the register that look like another bill: the same Bill No, the same Party and the same Bill Date (the same Bill No in a different year is not counted). Look-alikes are listed next to each other. Open a row to see exactly which bill it matches.'
     + (canAct ? ' ' + (session.type==='admin' ? 'Once you have confirmed the extra copy, tick it and move it to the Archive.' : 'Open the extra copy and use Delete bill, giving the reason.') : '');
   const body = list.length
     ? `${bulkBar(list, 'active')}${renderBillTable(list, {id:'duplicates'})}`
