@@ -1134,6 +1134,7 @@ function dueInfo(bill){
   return {label:'Due in ' + diffDays + ' days', cls:'ontrack'};
 }
 async function submitNewBillForm(form, data, dupNote){
+  if(coordExists()) data.department = COORD;   // new bills ALWAYS go to the Bill Coordinator
   if(dupNote) data.remarks = (data.remarks ? data.remarks + ' · ' : '') + dupNote;
   const newId = submitBill(data);
   form.reset();
@@ -1151,14 +1152,14 @@ function submitBill(data){
     amount: parseFloat(data.amount),
     billDate: data.billDate,
     description: data.description,
-    currentHolder: data.department,
+    currentHolder: coordExists() ? COORD : data.department,
     status: 'with_department',
     acknowledged: false,
     createdAt: new Date().toISOString(),
     dueAt: new Date(Date.now() + APPROVAL_SLA_DAYS*24*60*60*1000).toISOString(),
     history: [{
       actorType: session.type, actorName:session.name, actorDeptId: session.type==='department' ? session.id : null,
-      action:'submitted', toDept:data.department, remarks: data.remarks||'',
+      action:'submitted', toDept: coordExists() ? COORD : data.department, remarks: data.remarks||'',
       at: new Date().toISOString()
     }]
   };
@@ -2077,10 +2078,12 @@ function renderNewBill(){
       </div>
       <div class="field">
         <label>Send to</label>
-        <select name="department" required>
-          ${coordOnly ? '' : '<option value="" disabled selected>Select department</option>'}
+        ${coordOnly
+          ? `<input type="text" value="Bill Coordinator (Corporate Office)" disabled><input type="hidden" name="department" value="${COORD}">`
+          : `<select name="department" required>
+          <option value="" disabled selected>Select department</option>
           ${availableDepts.map(d=>`<option value="${d.id}">${d.name}</option>`).join('')}
-        </select>
+        </select>`}
       </div>
       <div class="field full">
         <label>Entered By</label>
