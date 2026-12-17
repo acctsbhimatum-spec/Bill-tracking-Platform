@@ -867,6 +867,9 @@ body, input, select, textarea, button, .bill-table{font-variant-numeric:tabular-
 .bill-table{font-size:13px;} .bill-table td.mono{font-family:'Inter',sans-serif; font-size:13px; font-weight:600;}
 .tab{font-size:12.5px; font-weight:600;} .stat-card .lbl, .jlbl{font-weight:600; font-size:11.5px;}
 .panel-title{font-size:18px; font-weight:700;}
+
+.search-bar{display:flex; align-items:center; gap:12px; padding:12px 16px; margin-bottom:16px;}
+.search-bar input[type=search]{flex:1; max-width:560px; padding:10px 14px; font-size:14px;}
 </style>
 </head>
 <body>
@@ -1870,6 +1873,7 @@ function renderApp(){
 function render(){
   if(!session) return;
   dupIds = computeDuplicateIds();
+  if(listSearchTab !== tab){ listSearch = ''; listSearchTab = tab; }
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===tab));
   const pendingN = bills.filter(isIncomingItem).length;
   const pendingEl = document.getElementById('pendingCount');
@@ -2293,6 +2297,30 @@ function renderBillTable(list, opts){
   `;
 }
 
+/* ---------------- list search (all list tabs) ---------------- */
+let listSearch = '', listSearchTab = '';
+function billHaystack(b){
+  const st = statusInfo(b);
+  const holder = b.currentHolder && !b.currentHolder.startsWith('branch:') ? (deptById(b.currentHolder.replace('dept-return:',''))?.name||'') : (b.currentHolder||'');
+  const amt = Number(b.amount);
+  return [b.billNo, b.vendor, b.branch, b.description, String(b.amount), amt.toFixed(2), amt.toLocaleString('en-IN'), b.billDate, fmtDateOnly(b.billDate), st.label, holder, b.archivedInfo ? (b.archivedInfo.note||'') : ''].join(' ').toLowerCase();
+}
+function applySearch(list){
+  const q = listSearch.trim().toLowerCase();
+  if(!q) return list;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return list.filter(b=>{ const h = billHaystack(b); return tokens.every(t=>h.includes(t)); });
+}
+function searchBar(total, shown){
+  const active = listSearch.trim().length>0;
+  return `<div class="surface search-bar">
+    <input type="search" id="listSearchInput" value="${escapeHtml(listSearch)}" placeholder="Search by bill no, party, amount, branch, date, status…" autocomplete="off">
+    ${active ? '<button type="button" class="ghost small" id="btnClearListSearch">Clear</button>' : ''}
+    <span class="form-note">${active ? shown + ' of ' + total + ' bill' + (total===1?'':'s') + ' match' : total + ' bill' + (total===1?'':'s')}</span>
+  </div>`;
+}
+function noMatchHtml(){ return `<div class="surface empty"><b>No bills match “${escapeHtml(listSearch)}”</b>Try a shorter search — a bill number, part of the party name, or the amount.</div>`; }
+
 /* ---------------- pending to receive ---------------- */
 function renderPendingReceive(){
   const incoming = bills.filter(isIncomingItem).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
@@ -2308,12 +2336,14 @@ function renderPendingReceive(){
     `;
   }
 
+  const incomingShown = applySearch(incoming);
   return `
     <h2 class="panel-title">Pending to Receive — ${session.name}</h2>
     <p class="panel-sub">${subText}</p>
     <div id="flashNotice" class="notice"></div>
     ${dupBanner()}
-    ${renderBillTable(incoming, {id:'pending'})}
+    ${searchBar(incoming.length, incomingShown.length)}
+    ${incomingShown.length ? renderBillTable(incomingShown, {id:'pending'}) : noMatchHtml()}
   `;
 }
 
@@ -2331,9 +2361,10 @@ function renderQueue(){
     `;
   }
 
-  const inProgress = mine.filter(isProcessorItem);
-  const payment = mine.filter(isPaymentItem);
-  const needsAttention = mine.filter(b => !isProcessorItem(b) && !isPaymentItem(b));
+  const mineShown = applySearch(mine);
+  const inProgress = mineShown.filter(isProcessorItem);
+  const payment = mineShown.filter(isPaymentItem);
+  const needsAttention = mineShown.filter(b => !isProcessorItem(b) && !isPaymentItem(b));
 
   let sections = '';
   if(payment.length){
@@ -2361,7 +2392,8 @@ function renderQueue(){
     <p class="panel-sub">Verify, add remarks, and mark them on — tick a few and mark them on together.</p>
     <div id="flashNotice" class="notice"></div>
     ${dupBanner()}
-    ${sections}
+    ${searchBar(mine.length, mineShown.length)}
+    ${mineShown.length ? sections : noMatchHtml()}
   `;
 }
 
@@ -2378,8 +2410,9 @@ function renderDepartments(){
     .filter(b=>b.status==='with_department' && b.currentHolder===deptTab)
     .sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
 
+  const listShown = applySearch(list);
   const body = list.length
-    ? `${bulkBar(list, 'active')}${renderBillTable(list, {id:'dept-'+deptTab})}`
+    ? `${searchBar(list.length, listShown.length)}${listShown.length ? bulkBar(listShown, 'active') + renderBillTable(listShown, {id:'dept-'+deptTab}) : noMatchHtml()}`
     : `<div class="surface empty"><b>Nothing pending here</b>No bills are currently with ${escapeHtml(activeDept.name)}${session.type==='branch' ? ' from ' + escapeHtml(session.name) : ''}.</div>`;
 
   const introText = session.type==='branch'
@@ -2398,8 +2431,9 @@ function renderDepartments(){
 /* ---------------- my logged bills (department/admin) ---------------- */
 function renderMyLoggedBills(){
   const mine = bills.filter(b=>isMyBill(b) && !b.archived).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+  const mineShown = applySearch(mine);
   const body = mine.length
-    ? renderBillTable(mine, {id:'mybills'})
+    ? `${searchBar(mine.length, mineShown.length)}${mineShown.length ? renderBillTable(mineShown, {id:'mybills'}) : noMatchHtml()}`
     : `<div class="surface empty"><b>Nothing logged yet</b>Bills you personally submit will appear here, with an edit option while they're still moving.</div>`;
   return `
     <h2 class="panel-title">My Logged Bills — ${session.name}</h2>
@@ -2537,8 +2571,9 @@ function renderDuplicates(){
   const sub = 'Only the duplicate entries are listed here — the original (earliest) bill of each set is not. A duplicate is a later bill with the same Bill No, Party and Bill Date as an earlier one. Open a row to see which earlier bill it repeats.'
     + (canAct ? ' Tick the extra copies and delete them (they stay on record as “Deleted” with your reason).' : '');
   selectForDelete = canAct;
+  const listShown = applySearch(list);
   const body = list.length
-    ? `${dupDeleteBar(list)}${renderBillTable(list, {id:'duplicates'})}`
+    ? `${searchBar(list.length, listShown.length)}${listShown.length ? dupDeleteBar(listShown) + renderBillTable(listShown, {id:'duplicates'}) : noMatchHtml()}`
     : `<div class="surface empty"><b>No duplicates found</b>${dupScope==='mine' ? 'None of the bills pending with your department look like duplicates.' : 'Nothing in the active register matches another bill.'}</div>`;
   selectForDelete = false;
   const myN = isDept ? visibleBills().filter(b=>dupIds.has(b.id) && isPendingWithMe(b)).length : 0;
@@ -2563,8 +2598,9 @@ function renderArchive(){
   const sub = isAdmin
     ? 'Old or already-cleared bills the administrator has set aside. They are kept for reference but do not appear in any queue, count, overdue list or department view. Select bills and restore them if one was archived by mistake.'
     : 'Old or already-cleared bills set aside by the administrator. They are kept for reference only and are not counted anywhere else.';
+  const listShown = applySearch(list);
   const body = list.length
-    ? `${isAdmin ? bulkBar(list, 'archive') : ''}${renderBillTable(list, {id:'archive', context:'archive'})}`
+    ? `${searchBar(list.length, listShown.length)}${listShown.length ? (isAdmin ? bulkBar(listShown, 'archive') : '') + renderBillTable(listShown, {id:'archive', context:'archive'}) : noMatchHtml()}`
     : `<div class="surface empty"><b>Archive is empty</b>${isAdmin ? 'Select bills in Track All Bills or Departments and choose “Move to Archive”.' : 'Nothing has been archived.'}</div>`;
   return `
     <h2 class="panel-title">Archive</h2>
@@ -3383,6 +3419,19 @@ function attachHandlers(){
       if(el2){ el2.focus(); el2.setSelectionRange(pos,pos); }
     });
   }
+  const lsEl = document.getElementById('listSearchInput');
+  if(lsEl){
+    lsEl.addEventListener('input', ()=>{
+      const pos = lsEl.selectionStart;
+      listSearch = lsEl.value;
+      selectedBillIds.clear();
+      render();
+      const el2 = document.getElementById('listSearchInput');
+      if(el2){ el2.focus(); try{ el2.setSelectionRange(pos,pos); }catch(e){} }
+    });
+  }
+  const lsClear = document.getElementById('btnClearListSearch');
+  if(lsClear) lsClear.addEventListener('click', ()=>{ listSearch=''; selectedBillIds.clear(); render(); });
   const statusEl = document.getElementById('trackStatus');
   if(statusEl) statusEl.addEventListener('change', ()=>{ trackFilters.status = statusEl.value; selectedBillIds.clear(); render(); });
   const deptEl = document.getElementById('trackDept');
